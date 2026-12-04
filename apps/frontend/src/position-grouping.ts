@@ -3,6 +3,9 @@ import { canonicalMarketAsset } from '@gate-crossex/shared-types';
 const PREMIUM_PAIR_ASSETS = new Set(['SKHY', 'SKHYNIX']);
 
 export function canonicalPositionAsset(asset: string, venue: string): string {
+  if (['XAU', 'XAUT', 'PAXG', 'GOLD'].includes(asset)) {
+  	return '黄金'
+  }
   return canonicalMarketAsset(venue, 'FUTURE', asset);
 }
 
