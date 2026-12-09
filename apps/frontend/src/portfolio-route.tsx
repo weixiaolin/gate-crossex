@@ -316,6 +316,7 @@ export function PortfolioView({ tradingSnapshot, balances, portfolio, accountStr
     }
     return [...merged.values()]
       .filter((row) => row.available !== 0 || row.equity !== 0 || row.upnl !== 0)
+      .filter((row) => !(row.equity > 0 && row.available > 0 && row.equity < 0.00001 && row.available < 0.00001))
       .sort((a, b) => b.equity - a.equity);
   }, [snapshot, balances]);
 
