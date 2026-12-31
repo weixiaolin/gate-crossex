@@ -42,6 +42,7 @@ export interface LiveMarket {
   receivedAt: string;
   updatedAt: string;
   source: 'gate_crossex_websocket' | 'demo_seed';
+  fundingOrigin: 'seed' | 'ws' | 'rest';
 }
 
 export interface MarketSnapshot {
@@ -130,7 +131,7 @@ function pendingMarket(definition: MarketDefinition): LiveMarket {
     symbol: definition.symbol, venue: definition.venue, asset: definition.asset,
     lastPrice: '0', bidPrice: '0', bidSize: '0', askPrice: '0', askSize: '0',
     open24h: '0', high24h: '0', low24h: '0', volume24h: '0', quoteVolume24h: '0',
-    fundingRate: '0', nextFundingAt: new Date(Date.now() + 8 * 60 * 60_000).toISOString(),
+    fundingRate: '0', fundingOrigin: 'seed', nextFundingAt: new Date(Date.now() + 8 * 60 * 60_000).toISOString(),
     openInterest: '0', openInterestValue: '0', receivedAt: now, updatedAt: now, source: 'demo_seed',
   };
 }
@@ -140,14 +141,14 @@ function seedMarket(venue: MarketVenue, asset: string, venueIndex: number, asset
   const venueOffset = (venueIndex - 3) * mid * 0.000018;
   const last = mid + venueOffset;
   const spread = Math.max(last * 0.000002, 0.0000001);
-  const funding = ((assetIndex % 4) - 1.2 + venueIndex * 0.17) * 0.000012;
+  // Do NOT put synthetic funding in fundingRate — it leaks into market.batch as if live.
   const oiValue = Math.max(1_000_000, 4_820_000_000 / (assetIndex + 1) / (venueIndex + 1));
   const now = new Date().toISOString();
   return {
     symbol: symbolOf(venue, asset), venue, asset, lastPrice: String(last), bidPrice: String(last - spread),
     bidSize: '0', askPrice: String(last + spread), askSize: '0', open24h: String(last * 0.98),
     high24h: String(last * 1.02), low24h: String(last * 0.96), volume24h: '0', quoteVolume24h: String(oiValue * 0.72),
-    fundingRate: String(funding), nextFundingAt: new Date(Date.now() + 8 * 60 * 60_000).toISOString(),
+    fundingRate: '0', fundingOrigin: 'seed', nextFundingAt: new Date(Date.now() + 8 * 60 * 60_000).toISOString(),
     openInterest: '0', openInterestValue: String(oiValue), receivedAt: now, updatedAt: now, source: 'demo_seed',
   };
 }
@@ -246,6 +247,45 @@ export class CrossExMarketHub {
 
   connectionState(): MarketSnapshot['connectionState'] {
     return this.state;
+  }
+
+  export interface ReferenceFundingUpdate {
+    symbol: string;
+    fundingRate: string;
+    nextFundingAt?: string | null;
+    openInterestValue?: string | null;
+  }
+
+  /**
+   * Apply venue-native REST funding (same source as Funding Rates page) into live markets.
+   * Does not touch lastPrice / bid / ask / updatedAt / source — those stay ticker-gated.
+   * Never overwrites a value that already came from CrossEx funding_rate WS.
+   */
+  applyReferenceFunding(updates: ReferenceFundingUpdate[]): number {
+    let applied = 0;
+    for (const update of updates) {
+      const rate = update.fundingRate?.trim();
+      if (!rate || !Number.isFinite(Number(rate))) continue;
+      const current = this.markets.get(update.symbol);
+      if (!current) continue;
+      if (current.fundingOrigin === 'ws') continue;
+
+      const next: LiveMarket = {
+        ...current,
+        fundingRate: rate,
+        fundingOrigin: 'rest',
+      };
+      if (update.nextFundingAt) {
+        const parsed = Date.parse(update.nextFundingAt);
+        if (Number.isFinite(parsed)) next.nextFundingAt = new Date(parsed).toISOString();
+      }
+      if (update.openInterestValue && Number.isFinite(Number(update.openInterestValue))) {
+        next.openInterestValue = update.openInterestValue;
+      }
+      this.publish(next);
+      applied += 1;
+    }
+    return applied;
   }
 
   /** Registered market count without building the sorted snapshot. */
@@ -596,7 +636,7 @@ export class CrossExMarketHub {
       const funding = FundingPushSchema.safeParse(payload);
       if (!funding.success) return false;
       const current = this.markets.get(funding.data.result.s);
-      if (current) this.publish({ ...current, fundingRate: funding.data.result.r, nextFundingAt: new Date(funding.data.result.T).toISOString() });
+      if (current) this.publish({ ...current, fundingRate: funding.data.result.r, nextFundingAt: new Date(funding.data.result.T).toISOString(), fundingOrigin: 'ws' });
       return true;
     }
     if (frame.channel === 'open_interest') {

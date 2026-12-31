@@ -1008,6 +1008,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     portfolioReconcileTimer.unref?.();
   };
 
+  let fundingHubBackfillTimer: ReturnType<typeof setInterval> | null = null;
+
   if (options.startMarketStream) {
     marketHub.start();
     privateStream.start();
@@ -1028,10 +1030,47 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     // Bootstrap once per backend process. Concurrent UI tabs and a private-stream ready event
     // join the same single-flight request instead of multiplying five authenticated REST reads.
     triggerPortfolioRefresh();
+
+    const backfillHubFundingFromRest = async () => {
+      try {
+        let catalog = derivedMarketCatalog();
+        if (!catalog) {
+          await fetchInstrumentCatalog();
+          catalog = derivedMarketCatalog();
+        }
+        if (!catalog) return;
+        await fundingOverviewService.ensureFresh();
+        const response = fundingOverviewService.buildResponse(catalog);
+        const updates = response.assets.flatMap((asset) =>
+          asset.venues
+            .filter((v) => v.fundingRate != null)
+            .map((v) => ({
+              symbol: v.symbol,
+              fundingRate: v.fundingRate as string,
+              nextFundingAt: v.nextFundingAt,
+              openInterestValue: v.openInterestValue,
+            })),
+        );
+        marketHub.applyReferenceFunding(updates);
+      } catch (error) {
+        app.log.warn({ err: error }, 'REST funding hub backfill failed');
+      }
+    };
+
+    // 启动后稍晚跑一次，再按 overview 的新鲜度周期跑（5min；整点附近 overview 内部会更勤）
+    setTimeout(() => {
+      void backfillHubFundingFromRest();
+    }, 15_000).unref?.();
+
+    fundingHubBackfillTimer = setInterval(() => {
+      void backfillHubFundingFromRest();
+    }, 5 * 60_000);
+    fundingHubBackfillTimer.unref?.();
   }
   app.addHook('onClose', async () => {
     await fundingHistoryService.stopBackground();
     await strategyEngine.stop();
+    if (fundingHubBackfillTimer) clearInterval(fundingHubBackfillTimer);
     if (portfolioReconcileTimer) clearTimeout(portfolioReconcileTimer);
     if (databaseMaintenanceTimer) clearInterval(databaseMaintenanceTimer);
     livePortfolio.stop();
@@ -1949,8 +1988,27 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         request.log.warn({ reason: error instanceof GateApiError ? error.label : 'PUBLIC_DATA_ERROR' }, 'market catalog refresh failed');
       });
     }
+
     await fundingOverviewService.ensureFresh();
-    return fundingOverviewService.buildResponse(catalog) satisfies FundingOverviewResponse;
+    const response = fundingOverviewService.buildResponse(catalog);
+
+    // Backfill market-hub so market.batch matches Funding Rates (REST), without waiting for CrossEx WS.
+    const fundingUpdates = response.assets.flatMap((asset) =>
+      asset.venues
+        .filter((entry) => entry.fundingRate !== null && entry.fundingRate !== undefined)
+        .map((entry) => ({
+          symbol: entry.symbol,
+          fundingRate: entry.fundingRate as string,
+          nextFundingAt: entry.nextFundingAt,
+          openInterestValue: entry.openInterestValue,
+        })),
+    );
+    const applied = marketHub.applyReferenceFunding(fundingUpdates);
+    if (applied > 0) {
+      request.log.info({ applied }, 'applied REST funding into market hub');
+    }
+
+    return response satisfies FundingOverviewResponse;
   });
 
   app.post('/api/markets/funding-history', {
