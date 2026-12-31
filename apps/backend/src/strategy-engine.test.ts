@@ -177,7 +177,7 @@ class StubMarkets implements MarketSource {
     this.markets.set(symbol, {
       symbol, venue: venue as LiveMarket['venue'], asset, lastPrice: bid, bidPrice: bid, bidSize: '10',
       askPrice: ask, askSize: '10', open24h: bid, high24h: ask, low24h: bid, volume24h: '100',
-      quoteVolume24h: '100000', fundingRate: '0.0001', nextFundingAt: new Date(Date.now() + 3_600_000).toISOString(),
+      quoteVolume24h: '100000', fundingRate: '0.0001', fundingOrigin: 'seed', nextFundingAt: new Date(Date.now() + 3_600_000).toISOString(),
       openInterest: '1000', openInterestValue: '1000000', receivedAt, updatedAt,
       source: 'gate_crossex_websocket',
     });
