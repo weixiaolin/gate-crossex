@@ -65,6 +65,13 @@ export interface MarketDefinition {
   asset: string;
 }
 
+export interface ReferenceFundingUpdate {
+  symbol: string;
+  fundingRate: string;
+  nextFundingAt?: string | null;
+  openInterestValue?: string | null;
+}
+
 /** Streamed symbols beyond the seed set are bounded so a long session cannot grow subscriptions without limit. */
 const MAX_DYNAMIC_SYMBOLS = 1_000;
 
@@ -247,13 +254,6 @@ export class CrossExMarketHub {
 
   connectionState(): MarketSnapshot['connectionState'] {
     return this.state;
-  }
-
-  export interface ReferenceFundingUpdate {
-    symbol: string;
-    fundingRate: string;
-    nextFundingAt?: string | null;
-    openInterestValue?: string | null;
   }
 
   /**
